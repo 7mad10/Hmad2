@@ -143,6 +143,14 @@ function navItems() {
   if (admin.length) { items.push(['', 'الإدارة', null]); for (const [, h, t, c] of admin) items.push([h, t, c]); }
   return items;
 }
+const ICONS = {
+  home: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  trophy: '<svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="M12 2l2.9 6.9L22 10l-5.5 4.8L18 22l-6-3.6L6 22l1.5-7.2L2 10l7.1-1.1z"/></svg>',
+  bell: '<svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
+};
+const bellHtml = () => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>${ME.unread_notifications ? `<span class="dot">${ME.unread_notifications}</span>` : ''}`;
 function renderShell(title) {
   const h = location.hash.split('?')[0];
   $('#app').innerHTML = `<div class="shell">
@@ -153,11 +161,13 @@ function renderShell(title) {
     </aside>
     <div class="main">
       <div class="top"><button class="btn sm menu-btn" id="menu">☰</button><div class="title">${esc(title)}</div><div class="spacer"></div>
-        <a class="btn sm ghost bell" href="#/notifications">🔔${ME.unread_notifications ? `<span class="dot">${ME.unread_notifications}</span>` : ''}</a>
+        <a class="btn sm ghost bell" href="#/notifications" aria-label="الإشعارات">${bellHtml()}</a>
         <a href="#/profile" class="who" style="color:inherit">${avatar(ME.user)}<div class="n" style="font-size:13px">${esc(ME.user.display_name)}</div></a>
       </div>
       <div class="content" id="view"><div class="empty">جاري التحميل…</div></div>
-    </div></div>`;
+    </div></div>
+    <nav class="bnav">${[['#/home', 'الرئيسية', 'home'], ['#/leaderboard', 'الترتيب', 'trophy'], ['#/requests', '', 'plus', 'fab'], ['#/contests', 'المسابقات', 'star'], ['#/notifications', 'الإشعارات', 'bell']]
+      .map(([href, t, ic, cls]) => `<a href="${href}" class="${cls || ''} ${h === href || (href !== '#/home' && h.startsWith(href.replace(/s$/, ''))) ? 'on' : ''}" ${cls ? 'aria-label="طلب نقاط"' : ''}>${ICONS[ic]}${t}${ic === 'bell' && ME.unread_notifications ? `<span class="cnt">${ME.unread_notifications}</span>` : ''}</a>`).join('')}</nav>`;
   $('#menu').onclick = () => $('#side').classList.toggle('open');
   $('#side').addEventListener('click', (e) => { if (e.target.closest('a')) $('#side').classList.remove('open'); });
   $('#logout').onclick = async () => { await POST('/api/auth/logout').catch(() => {}); ME = null; go('#/login'); };
@@ -200,7 +210,7 @@ async function authPage(kind) {
   document.title = info.site_name;
   const titles = { login: 'تسجيل الدخول', register: 'إنشاء حساب جديد', setup: 'إعداد الموقع — إنشاء حساب المالك' };
   $('#app').innerHTML = `<div class="auth"><form class="box" id="af">
-    <div class="logo">M</div><h1>${esc(info.site_name)}</h1><p class="muted" style="text-align:center;margin-top:-6px">${titles[kind]}</p>
+    <div class="logo"><span>M</span></div><h1 class="goldtxt">${esc(info.site_name)}</h1><p class="muted" style="text-align:center;margin-top:-6px">${titles[kind]}</p>
     ${kind === 'setup' ? `<div class="confirm-box small">هذا أول تشغيل للموقع. الحساب الذي ستنشئه الآن هو حساب <b class="gold">OWNER</b> الرئيسي بكل الصلاحيات، ولا يمكن لأي مشرف حذفه أو تغيير صلاحياته.</div>
       <div class="field"><label>اسم الموقع</label><input class="input" name="site_name" value="${esc(info.site_name)}"></div>` : ''}
     <div class="field"><label>اسم المستخدم</label><input class="input" name="username" autocomplete="username" required dir="ltr" placeholder="english_name"></div>
@@ -228,35 +238,97 @@ async function authPage(kind) {
 // صفحات العضو
 // =====================================================================
 R('/home', 'الرئيسية', async (v) => {
-  const [anns, contests, notifs] = await Promise.all([GET('/api/announcements'), GET('/api/contests'), GET('/api/notifications?size=6')]);
+  const [anns, contests, notifs, lb] = await Promise.all([GET('/api/announcements'), GET('/api/contests'), GET('/api/notifications?size=5'), GET('/api/leaderboard?period=all')]);
   const u = ME.user, lvl = ME.level, next = ME.next_level;
-  const prog = next ? Math.min(100, Math.round(((u.total_earned - (lvl?.min_points || 0)) / (next.min_points - (lvl?.min_points || 0))) * 100)) : 100;
-  const open = contests.rows.filter(c => c.status === 'open').slice(0, 3);
+  const base = lvl?.min_points || 0;
+  const prog = next ? Math.max(0, Math.min(100, Math.round(((u.total_earned - base) / (next.min_points - base)) * 100))) : (lvl ? 100 : 0);
+  const t = new Date().toISOString();
+  const open = contests.rows.filter(c => c.status === 'open' && c.end_at > t).sort((x, y) => x.end_at.localeCompare(y.end_at));
+  const hero = open[0];
+  const [p1, p2, p3] = lb.rows;
+  const mine = lb.rows.find(r => r.id === u.id);
+  const gap = mine && mine.rank > 1 ? lb.rows[0].points - mine.points + 1 : 0;
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'صباح الخير يا' : hour < 18 ? 'نهارك سعيد يا' : 'مساء الخير يا';
+  const pod = (x, cls, n) => x ? `<div class="pod ${cls}"><span class="av-wrap">${avatar(x, cls === 'p1' ? 'md' : '')}</span><div class="nm">${esc(x.display_name)}</div><div class="pts">${nf(x.points)}</div><div class="base">${n}</div></div>`
+    : `<div class="pod ${cls}"><div class="av" style="margin:0 auto 8px">—</div><div class="nm muted">فارغ</div><div class="base">${n}</div></div>`;
+  const C = 2 * Math.PI * 31;
   v.innerHTML = `
-    <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-      ${avatar(u, 'lg')}
-      <div style="flex:1;min-width:200px"><h1 style="margin-bottom:4px">أهلاً، ${esc(u.display_name)}</h1>
-        <div class="muted small">رقم العضوية <span class="mono gold">${esc(u.membership_no)}</span> · ${roleBadge(u.role)} · ${levelBadge(lvl)}</div>
-        ${next ? `<div style="margin-top:10px"><div class="small muted">التقدم نحو <b>${esc(next.name)}</b>: ${nf(u.total_earned)} / ${nf(next.min_points)}</div><div class="progress"><i style="width:${prog}%"></i></div></div>` : lvl ? '<div class="small gold" style="margin-top:8px">وصلت لأعلى مستوى 👑</div>' : ''}
-      </div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;animation:up .5s both">
+      <span class="av-ring">${avatar(u, 'md')}</span>
+      <div style="min-width:0"><div class="small muted">${greet}</div><div style="font-size:20px;font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.display_name)}</div></div>
     </div>
-    <div class="grid g4 keep2" style="margin-bottom:16px">
-      <div class="stat goldb"><div class="k">رصيد النقاط</div><div class="v gold">${nf(u.balance)}</div></div>
-      <div class="stat"><div class="k">ترتيبي</div><div class="v">${ME.rank ? '#' + ME.rank.rank : '—'}</div><div class="s">${ME.rank ? `من ${nf(ME.rank.total)} عضو` : 'خارج الترتيب'}</div></div>
-      <div class="stat"><div class="k">إجمالي المكتسب</div><div class="v plus">${nf(u.total_earned)}</div></div>
-      <div class="stat"><div class="k">إجمالي المخصوم</div><div class="v minus">${nf(u.total_deducted)}</div></div>
+    <div class="grid g2" style="align-items:start">
+      <div>
+        <div class="mstage"><div class="mcard" id="mcard">
+          <div class="holo"></div><div class="crest">M</div>
+          <div class="c-top"><div class="mbrand goldtxt">${esc(ME.site_name)}</div><div class="chip"></div></div>
+          <div class="c-bal"><small>رصيد النقاط</small><div><span class="num goldtxt" id="bal" data-to="${u.balance}">0</span></div></div>
+          <div class="c-bot"><div><div class="mno">${esc(u.membership_no)}</div>${lvl ? `<div class="lvlb" style="color:${esc(lvl.color)}">${esc(lvl.name)}</div>` : ''}</div>
+            <div class="rank">الترتيب<b>${ME.rank ? `#${ME.rank.rank} من ${nf(ME.rank.total)}` : '—'}</b></div></div>
+        </div></div>
+        <div class="card lvlcard">
+          <div class="ring"><svg width="76" height="76"><defs><linearGradient id="gg" x1="0" x2="1"><stop offset="0" stop-color="#f7e39a"/><stop offset="1" stop-color="#8a6414"/></linearGradient></defs>
+            <circle cx="38" cy="38" r="31" stroke="rgba(255,255,255,.08)" stroke-width="7" fill="none"/>
+            <circle class="arc" id="arc" cx="38" cy="38" r="31" stroke="url(#gg)" stroke-width="7" fill="none" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-p="${prog}"/></svg><div class="v">${prog}%</div></div>
+          <div style="min-width:0"><h3 style="margin:0;color:${esc(lvl?.color || 'var(--gold2)')}">${esc(lvl?.name || 'بدون مستوى')}</h3><div class="small muted">مستواك الحالي</div>
+            <div class="small" style="margin-top:6px">${next ? `باقي <b>${nf(next.min_points - u.total_earned)} نقطة</b> لتصير <b class="gold">${esc(next.name)}</b>` : lvl ? '<span class="gold">وصلت لأعلى مستوى 👑</span>' : 'لا توجد مستويات بعد'}</div></div>
+        </div>
+        <div class="grid g3 keep2" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+          <div class="stat" style="text-align:center"><div class="v plus" style="font-size:22px">${nf(u.total_earned)}</div><div class="k">إجمالي المكتسب</div></div>
+          <div class="stat" style="text-align:center"><div class="v" style="font-size:22px">${ME.rank ? '#' + ME.rank.rank : '—'}</div><div class="k">${ME.rank ? `من ${nf(ME.rank.total)} عضو` : 'خارج الترتيب'}</div></div>
+          <div class="stat" style="text-align:center"><div class="v minus" style="font-size:22px">${nf(u.total_deducted)}</div><div class="k">إجمالي المخصوم</div></div>
+        </div>
+      </div>
+      <div>
+        ${hero ? `<div class="hero-contest"><span class="live"><i></i>مفتوحة الآن</span>
+          <h2 style="margin:10px 0 2px;font-size:22px">${esc(hero.title)}</h2>
+          <div class="small" style="color:#e8c9b5">${hero.prize_value || hero.bonus_points ? `الجائزة: ${esc(hero.prize_type)} ${esc(hero.prize_value)}${hero.bonus_points ? ` + ${nf(hero.bonus_points)} نقطة` : ''}` : esc(hero.description.slice(0, 80))}</div>
+          <div class="cdown" data-end="${hero.end_at}"><div><b>00</b><small>يوم</small></div><div><b>00</b><small>ساعة</small></div><div><b>00</b><small>دقيقة</small></div><div><b>00</b><small>ثانية</small></div></div>
+          <a class="btn primary" style="width:100%;margin-top:14px;padding:12px" href="#/contest/${hero.id}">${hero.my_entry ? `مشاركتك: ${STATUS[hero.my_entry][0]}` : 'شارك الآن'}</a></div>`
+          : `<div class="card empty" style="margin-bottom:16px">🎯 لا توجد مسابقة مفتوحة حالياً</div>`}
+        <div class="sec" style="margin-top:6px"><h2>كبار العائلة</h2><a href="#/leaderboard" class="small">الترتيب الكامل ←</a></div>
+        ${lb.rows.length ? `<div class="podium">${pod(p2, 'p2', 2)}${pod(p1, 'p1', 1)}${pod(p3, 'p3', 3)}</div>` : '<div class="card empty">لا يوجد ترتيب بعد</div>'}
+        ${gap ? `<div class="gapline">⚡ <span>باقي <b class="gold">${nf(gap)} نقطة</b> وتاخذ المركز الأول</span></div>` : mine && mine.rank === 1 ? `<div class="gapline">👑 <span>أنت <b class="gold">الأول</b> في العائلة — حافظ على مركزك</span></div>` : ''}
+      </div>
     </div>
     <div class="grid g2">
-      <div class="card tight"><div class="card-h" style="padding:14px 14px 0"><h3>📢 آخر الإعلانات</h3><div class="spacer"></div><a href="#/announcements" class="small">الكل</a></div>
+      <div class="card tight"><div class="card-h" style="padding:16px 16px 0"><h3>📢 آخر الإعلانات</h3><div class="spacer"></div><a href="#/announcements" class="small">الكل</a></div>
         ${anns.rows.slice(0, 4).map(a => `<a class="list-item ${a.is_read ? '' : 'unread'}" href="#/announcement/${a.id}" style="color:inherit"><div class="grow"><b>${a.pinned ? '📌 ' : ''}${esc(a.title)}</b> ${a.is_read ? '' : '<span class="badge b-gold">جديد</span>'}<div class="small muted">${fmtDate(a.publish_at)}</div></div></a>`).join('') || '<div class="empty">لا توجد إعلانات</div>'}
       </div>
-      <div class="card tight"><div class="card-h" style="padding:14px 14px 0"><h3>🔔 آخر الإشعارات</h3><div class="spacer"></div><a href="#/notifications" class="small">الكل</a></div>
+      <div class="card tight"><div class="card-h" style="padding:16px 16px 0"><h3>🔔 آخر الإشعارات</h3><div class="spacer"></div><a href="#/notifications" class="small">الكل</a></div>
         ${notifs.rows.map(n => `<div class="list-item ${n.is_read ? '' : 'unread'}"><div class="grow"><b>${esc(n.title)}</b><div class="small muted">${esc(n.body || '')}</div><div class="small muted">${ago(n.created_at)}</div></div></div>`).join('') || '<div class="empty">لا توجد إشعارات</div>'}
       </div>
-    </div>
-    <div class="card"><div class="card-h"><h3>🎯 مسابقات مفتوحة</h3><div class="spacer"></div><a href="#/contests" class="small">الكل</a></div>
-      ${open.length ? `<div class="grid g3">${open.map(contestCard).join('')}</div>` : '<div class="empty">لا توجد مسابقات مفتوحة حالياً</div>'}</div>`;
+    </div>`;
+  animateHome(v);
 });
+
+let homeTimers = [];
+function animateHome(v) {
+  homeTimers.forEach(clearInterval); homeTimers = [];
+  const bal = $('#bal', v);
+  if (bal) {
+    const to = +bal.dataset.to; let t0 = null;
+    const step = (t) => { if (!bal.isConnected) return; t0 ??= t; const p = Math.min(1, (t - t0) / 1600); bal.textContent = nf(Math.round(to * (1 - Math.pow(1 - p, 4)))); if (p < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  }
+  const arc = $('#arc', v);
+  if (arc) setTimeout(() => { const C = +arc.getAttribute('stroke-dasharray'); arc.style.strokeDashoffset = C * (1 - (+arc.dataset.p) / 100); }, 250);
+  const card = $('#mcard', v);
+  if (card) {
+    let hover = false, a = 0;
+    const tilt = (x, y) => { card.style.transform = `rotateY(${x * 14}deg) rotateX(${-y * 12}deg)`; };
+    card.addEventListener('pointermove', (e) => { hover = true; const r = card.getBoundingClientRect(); tilt((e.clientX - r.left) / r.width - 0.5, (e.clientY - r.top) / r.height - 0.5); });
+    card.addEventListener('pointerleave', () => { hover = false; });
+    const idle = () => { if (!card.isConnected) return; if (!hover) { a += 0.012; tilt(Math.sin(a) * 0.25, Math.cos(a * 0.8) * 0.15); } requestAnimationFrame(idle); };
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) requestAnimationFrame(idle);
+  }
+  $$('[data-end]', v).forEach(el => {
+    const b = $$('b', el);
+    const upd = () => { let s = Math.max(0, Math.floor((new Date(el.dataset.end) - Date.now()) / 1000)); [Math.floor(s / 86400), Math.floor(s % 86400 / 3600), Math.floor(s % 3600 / 60), s % 60].forEach((n, i) => { b[i].textContent = String(n).padStart(2, '0'); }); };
+    upd(); homeTimers.push(setInterval(upd, 1000));
+  });
+}
 
 R('/profile', 'ملفي الشخصي', async (v) => {
   const u = ME.user;
@@ -383,9 +455,9 @@ R('/leaderboard', 'لوحة الترتيب', async (v, q) => {
   const r = await GET(`/api/leaderboard?period=${period}`);
   const lbl = { day: 'اليوم', week: 'هذا الأسبوع', month: 'هذا الشهر', all: 'الإجمالي' };
   const [a, b, c] = r.rows;
-  const pod = (x, cls, medal) => x ? `<div class="pod ${cls}"><div class="medal">${medal}</div>${avatar(x, 'md')}<div class="nm">${esc(x.display_name)}</div><div class="pts">${nf(x.points)}</div><div class="small muted">نقطة</div></div>` : `<div class="pod ${cls}"><div class="medal">${medal}</div><div class="muted">—</div></div>`;
+  const pod = (x, cls, n) => x ? `<div class="pod ${cls}"><span class="av-wrap">${avatar(x, 'md')}</span><div class="nm">${esc(x.display_name)}</div><div class="pts">${nf(x.points)}</div><div class="base">${n}</div></div>` : `<div class="pod ${cls}"><div class="av" style="margin:0 auto 8px">—</div><div class="nm muted">فارغ</div><div class="base">${n}</div></div>`;
   v.innerHTML = `<div class="tabs">${Object.entries(lbl).map(([k, t]) => `<a class="tab ${k === period ? 'on' : ''}" href="#/leaderboard?period=${k}">${t}</a>`).join('')}</div>
-    ${r.rows.length ? `<div class="podium">${pod(b, 'p2', '🥈')}${pod(a, 'p1', '🥇')}${pod(c, 'p3', '🥉')}</div>` : ''}
+    ${r.rows.length ? `<div class="podium">${pod(b, 'p2', 2)}${pod(a, 'p1', 1)}${pod(c, 'p3', 3)}</div>` : ''}
     <div class="card tight"><div style="padding:14px"><h3>الترتيب ${lbl[period]}</h3>${period !== 'all' ? `<div class="small muted">النقاط المكتسبة منذ ${fmtDate(r.since)} (صافي الإضافة والخصم)</div>` : '<div class="small muted">حسب رصيد النقاط الحالي</div>'}</div>
       ${r.rows.length ? `<div class="scroll"><table class="t"><thead><tr><th>المركز</th><th>العضو</th><th>المستوى</th><th>${period === 'all' ? 'الرصيد' : 'نقاط الفترة'}</th>${period !== 'all' ? '<th>الرصيد</th>' : ''}</tr></thead><tbody>
       ${r.rows.map(x => `<tr class="${x.id === ME.user.id ? 'lb-me' : ''}"><td><b>${x.rank <= 3 ? ['🥇', '🥈', '🥉'][x.rank - 1] : '#' + x.rank}</b></td><td>${who(x)}</td>
@@ -997,8 +1069,29 @@ setInterval(async () => {
     const old = ME.unread_notifications;
     await refreshMe();
     if (ME.unread_notifications > old) toast(`🔔 لديك ${ME.unread_notifications - old} إشعار جديد`);
-    const dot = $('.bell'); if (dot) dot.innerHTML = '🔔' + (ME.unread_notifications ? `<span class="dot">${ME.unread_notifications}</span>` : '');
+    const dot = $('.bell'); if (dot) dot.innerHTML = bellHtml();
   } catch (_) { /* */ }
 }, 60000);
+
+// غبار ذهبي في الخلفية
+(function dust() {
+  const cv = document.getElementById('dust'); if (!cv || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cx = cv.getContext('2d'); let W, H; const P = [];
+  const rs = () => { W = cv.width = innerWidth * devicePixelRatio; H = cv.height = innerHeight * devicePixelRatio; };
+  rs(); addEventListener('resize', rs);
+  for (let i = 0; i < 55; i++) P.push({ x: Math.random(), y: Math.random(), r: Math.random() * 1.6 + 0.4, v: Math.random() * 0.00025 + 0.00008, o: Math.random() * 0.5 + 0.15, w: Math.random() * 6 });
+  const draw = () => {
+    if (!document.hidden) {
+      cx.clearRect(0, 0, W, H);
+      for (const p of P) {
+        p.y -= p.v; p.w += 0.01; if (p.y < 0) { p.y = 1; p.x = Math.random(); }
+        cx.beginPath(); cx.arc((p.x + Math.sin(p.w) * 0.01) * W, p.y * H, p.r * devicePixelRatio, 0, 7);
+        cx.fillStyle = `rgba(240,205,120,${p.o * (0.5 + 0.5 * Math.sin(p.w * 2))})`; cx.fill();
+      }
+    }
+    requestAnimationFrame(draw);
+  };
+  draw();
+})();
 
 route();
