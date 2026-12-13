@@ -20,6 +20,7 @@ const fromLocalInput = (v) => (v ? new Date(v).toISOString() : '');
 let ME = null;
 const can = (p) => ME && ME.permissions.includes(p);
 const isOwner = () => ME && ME.user.role === 'OWNER';
+const RQ = () => !!(ME && ME.requests_feature);
 
 // ===== API =====
 async function api(method, url, body) {
@@ -120,7 +121,7 @@ function navItems() {
   const items = [
     ['', 'الحساب', null],
     ['#/home', '🏠 الرئيسية'], ['#/profile', '👤 ملفي الشخصي'], ['#/my-points', '💎 نقاطي وعملياتي'],
-    ['#/requests', '📝 طلب نقاط', null, !ME.requests_enabled ? 'متوقف' : null],
+    ...(RQ() ? [['#/requests', '📝 طلب نقاط', null, !ME.requests_enabled ? 'متوقف' : null]] : []),
     ['#/notifications', '🔔 الإشعارات', ME.unread_notifications],
     ['', 'المجتمع', null],
     ['#/leaderboard', '🏆 الترتيب'], ['#/contests', '🎯 المسابقات والفعاليات'], ['#/rewards', '💰 المكافآت'],
@@ -131,7 +132,7 @@ function navItems() {
     ['members.view', '#/admin/members', '👥 إدارة الأعضاء'],
     ['points.manage', '#/admin/points', '➕ إضافة / خصم نقاط'],
     ['points.log', '#/admin/transactions', '📒 سجل النقاط'],
-    ['requests.review', '#/admin/requests', '📥 طلبات النقاط', ME.pending_requests],
+    ...(RQ() ? [['requests.review', '#/admin/requests', '📥 طلبات النقاط', ME.pending_requests]] : []),
     [['contests.manage', 'contests.entries', 'contests.winners'], '#/admin/contests', '🎯 إدارة المسابقات'],
     [['rewards.manage', 'rewards.winners'], '#/admin/rewards', '💰 إدارة المكافآت'],
     ['announcements.manage', '#/admin/announcements', '📢 إدارة الإعلانات'],
@@ -148,14 +149,19 @@ const ICONS = {
   trophy: '<svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 2l2.9 6.9L22 10l-5.5 4.8L18 22l-6-3.6L6 22l1.5-7.2L2 10l7.1-1.1z"/></svg>',
+  gift: '<svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v9H5v-9M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg>',
   bell: '<svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
 };
 const bellHtml = () => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>${ME.unread_notifications ? `<span class="dot">${ME.unread_notifications}</span>` : ''}`;
 function renderShell(title) {
   const h = location.hash.split('?')[0];
-  $('#app').innerHTML = `<div class="shell">
+  document.body.classList.remove('menu-open');
+  $('#app').innerHTML = `<div class="side-bd" id="sidebd"></div><div class="shell">
     <aside class="side" id="side">
-      <div class="brand"><div class="logo">M</div><div><b>${esc(ME.site_name)}</b><div class="small muted">${esc(ME.user.role_label)}</div></div></div>
+      <div class="brand"><div class="logo">M</div><div style="flex:1;min-width:0"><b>${esc(ME.site_name)}</b></div><button class="btn sm ghost side-x" id="sidex" aria-label="إغلاق القائمة">✕</button></div>
+      <a href="#/profile" class="side-me">${avatar(ME.user)}<div style="min-width:0"><div class="n">${esc(ME.user.display_name)}</div>
+        ${isOwner() ? '<span class="owner-badge">👑 مالك الموقع</span>' : `<div class="small muted">${esc(ME.user.role_label)} · <span class="mono">${esc(ME.user.membership_no)}</span></div>`}</div></a>
+      ${ME.owner && !isOwner() ? `<div class="side-owner"><span class="av-ring">${avatar(ME.owner)}</span><div style="min-width:0"><div class="small muted">مالك الموقع</div><div class="n">👑 ${esc(ME.owner.display_name)}</div></div></div>` : ''}
       <nav class="nav">${navItems().map(([href, t, c, note]) => href ? `<a href="${href}" class="${h === href || (href !== '#/home' && h.startsWith(href.replace(/s$/, ''))) ? 'active' : ''}">${t}${c ? `<span class="count">${c}</span>` : ''}${note ? `<span class="badge b-gray" style="margin-right:auto">${note}</span>` : ''}</a>` : `<div class="nav-group">${t}</div>`).join('')}</nav>
       <div style="padding:14px 10px"><button class="btn ghost" style="width:100%" id="logout">🚪 تسجيل الخروج</button></div>
     </aside>
@@ -166,10 +172,13 @@ function renderShell(title) {
       </div>
       <div class="content" id="view"><div class="empty">جاري التحميل…</div></div>
     </div></div>
-    <nav class="bnav">${[['#/home', 'الرئيسية', 'home'], ['#/leaderboard', 'الترتيب', 'trophy'], ['#/requests', '', 'plus', 'fab'], ['#/contests', 'المسابقات', 'star'], ['#/notifications', 'الإشعارات', 'bell']]
-      .map(([href, t, ic, cls]) => `<a href="${href}" class="${cls || ''} ${h === href || (href !== '#/home' && h.startsWith(href.replace(/s$/, ''))) ? 'on' : ''}" ${cls ? 'aria-label="طلب نقاط"' : ''}>${ICONS[ic]}${t}${ic === 'bell' && ME.unread_notifications ? `<span class="cnt">${ME.unread_notifications}</span>` : ''}</a>`).join('')}</nav>`;
-  $('#menu').onclick = () => $('#side').classList.toggle('open');
-  $('#side').addEventListener('click', (e) => { if (e.target.closest('a')) $('#side').classList.remove('open'); });
+    <nav class="bnav">${[['#/home', 'الرئيسية', 'home'], ['#/leaderboard', 'الترتيب', 'trophy'], (can('points.manage') ? ['#/admin/points', '', 'plus', 'fab'] : ['#/rewards', '', 'gift', 'fab']), ['#/contests', 'المسابقات', 'star'], ['#/notifications', 'الإشعارات', 'bell']]
+      .map(([href, t, ic, cls]) => `<a href="${href}" class="${cls || ''} ${h === href || (href !== '#/home' && h.startsWith(href.replace(/s$/, ''))) ? 'on' : ''}" ${cls ? `aria-label="${can('points.manage') ? 'إضافة / خصم نقاط' : 'المكافآت'}"` : ''}>${ICONS[ic]}${t}${ic === 'bell' && ME.unread_notifications ? `<span class="cnt">${ME.unread_notifications}</span>` : ''}</a>`).join('')}</nav>`;
+  const setMenu = (open) => { $('#side').classList.toggle('open', open); document.body.classList.toggle('menu-open', open); };
+  $('#menu').onclick = () => setMenu(!$('#side').classList.contains('open'));
+  $('#sidex').onclick = () => setMenu(false);
+  $('#sidebd').onclick = () => setMenu(false);
+  $('#side').addEventListener('click', (e) => { if (e.target.closest('a')) setMenu(false); });
   $('#logout').onclick = async () => { await POST('/api/auth/logout').catch(() => {}); ME = null; go('#/login'); };
   return $('#view');
 }
@@ -199,6 +208,7 @@ async function route() {
   go('#/home');
 }
 window.addEventListener('hashchange', route);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#side.open')) { $('#side').classList.remove('open'); document.body.classList.remove('menu-open'); } });
 const reload = () => route();
 
 // ===== Auth pages =====
@@ -256,8 +266,14 @@ R('/home', 'الرئيسية', async (v) => {
   v.innerHTML = `
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;animation:up .5s both">
       <span class="av-ring">${avatar(u, 'md')}</span>
-      <div style="min-width:0"><div class="small muted">${greet}</div><div style="font-size:20px;font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.display_name)}</div></div>
+      <div style="min-width:0"><div class="small muted">${greet}</div><div style="font-size:20px;font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.display_name)}</div>${isOwner() ? '<span class="owner-badge">👑 مالك الموقع</span>' : ''}</div>
     </div>
+    ${ME.owner ? `<div class="boss-card">
+      <div class="boss-glow"></div>
+      <span class="boss-av">${ME.owner.avatar ? `<img src="${esc(ME.owner.avatar)}" alt="">` : `<span>${esc(ME.owner.display_name.trim().charAt(0))}</span>`}</span>
+      <div style="min-width:0;position:relative"><div class="boss-crown">👑 مالك الموقع</div><div class="boss-name goldtxt">${esc(ME.owner.display_name)}</div>
+        <div class="small muted">${ME.owner.bio ? esc(ME.owner.bio) : `زعيم ${esc(ME.site_name)}`}</div></div>
+    </div>` : ''}
     <div class="grid g2" style="align-items:start">
       <div>
         <div class="mstage"><div class="mcard" id="mcard">
@@ -265,7 +281,7 @@ R('/home', 'الرئيسية', async (v) => {
           <div class="c-top"><div class="mbrand goldtxt">${esc(ME.site_name)}</div><div class="chip"></div></div>
           <div class="c-bal"><small>رصيد النقاط</small><div><span class="num goldtxt" id="bal" data-to="${u.balance}">0</span></div></div>
           <div class="c-bot"><div><div class="mno">${esc(u.membership_no)}</div>${lvl ? `<div class="lvlb" style="color:${esc(lvl.color)}">${esc(lvl.name)}</div>` : ''}</div>
-            <div class="rank">الترتيب<b>${ME.rank ? `#${ME.rank.rank} من ${nf(ME.rank.total)}` : '—'}</b></div></div>
+            ${isOwner() ? '<div class="rank">الصفة<b>👑 مالك الموقع</b></div>' : `<div class="rank">الترتيب<b>${ME.rank ? `#${ME.rank.rank} من ${nf(ME.rank.total)}` : '—'}</b></div>`}</div>
         </div></div>
         <div class="card lvlcard">
           <div class="ring"><svg width="76" height="76"><defs><linearGradient id="gg" x1="0" x2="1"><stop offset="0" stop-color="#f7e39a"/><stop offset="1" stop-color="#8a6414"/></linearGradient></defs>
@@ -276,7 +292,7 @@ R('/home', 'الرئيسية', async (v) => {
         </div>
         <div class="grid g3 keep2" style="grid-template-columns:repeat(3,minmax(0,1fr))">
           <div class="stat" style="text-align:center"><div class="v plus" style="font-size:22px">${nf(u.total_earned)}</div><div class="k">إجمالي المكتسب</div></div>
-          <div class="stat" style="text-align:center"><div class="v" style="font-size:22px">${ME.rank ? '#' + ME.rank.rank : '—'}</div><div class="k">${ME.rank ? `من ${nf(ME.rank.total)} عضو` : 'خارج الترتيب'}</div></div>
+          <div class="stat" style="text-align:center"><div class="v" style="font-size:22px">${isOwner() ? '👑' : ME.rank ? '#' + ME.rank.rank : '—'}</div><div class="k">${isOwner() ? 'مالك الموقع' : ME.rank ? `من ${nf(ME.rank.total)} عضو` : 'خارج الترتيب'}</div></div>
           <div class="stat" style="text-align:center"><div class="v minus" style="font-size:22px">${nf(u.total_deducted)}</div><div class="k">إجمالي المخصوم</div></div>
         </div>
       </div>
@@ -412,6 +428,7 @@ R('/my-points', 'نقاطي وعملياتي', async (v, q) => {
 });
 
 R('/requests', 'طلب نقاط', async (v) => {
+  if (!RQ()) return go('#/home');
   const r = await GET('/api/requests/mine');
   v.innerHTML = `
     ${r.enabled ? `<form class="card" id="rf"><h2>📝 تقديم طلب نقاط جديد</h2>
@@ -591,8 +608,8 @@ R('/admin/stats', 'الإحصائيات', async (v, q) => {
     <h3>💎 النقاط</h3><div class="grid g4 keep2" style="margin-bottom:16px">
       ${st('النقاط المكتسبة', `<span class="plus">${nf(s.points.earned)}</span>`, lbl[period], 'goldb')}${st('النقاط المخصومة', `<span class="minus">${nf(s.points.deducted)}</span>`, lbl[period])}
       ${st('عدد العمليات', nf(s.points.operations), `منها ${nf(s.points.reversals || 0)} تصحيح`)}${st('النقاط المتداولة', nf(s.balances.circulating), 'مجموع أرصدة الأعضاء الآن')}</div>
-    <h3>📥 الطلبات والمسابقات والمكافآت</h3><div class="grid g4 keep2" style="margin-bottom:16px">
-      ${st('طلبات النقاط', nf(s.requests.total), `مقبول ${nf(s.requests.approved)} · مرفوض ${nf(s.requests.rejected)}`)}${st('الطلبات المعلقة', `<span style="color:#f3d77a">${nf(s.requests.pending)}</span>`, `<a href="#/admin/requests?status=pending">مراجعة</a>`)}
+    <h3>${RQ() ? '📥 الطلبات والمسابقات والمكافآت' : '🎯 المسابقات والمكافآت'}</h3><div class="grid g4 keep2" style="margin-bottom:16px">
+      ${RQ() ? st('طلبات النقاط', nf(s.requests.total), `مقبول ${nf(s.requests.approved)} · مرفوض ${nf(s.requests.rejected)}`) + st('الطلبات المعلقة', `<span style="color:#f3d77a">${nf(s.requests.pending)}</span>`, `<a href="#/admin/requests?status=pending">مراجعة</a>`) : ''}
       ${st('المسابقات', nf(s.contests.total), `مفتوحة ${nf(s.contests.open)} · منتهية ${nf(s.contests.finished)}`)}${st('الفائزون', nf(s.winners.total), `مسابقات ${s.winners.contests} · مكافآت ${s.winners.rewards}`)}
       ${st('إجمالي المكافآت', `<span class="gold">$${nf(s.rewards.amount)}</span>`, `تم تسليم $${nf(s.rewards.delivered_amount)}`)}</div>
     <div class="grid g2">
@@ -667,7 +684,7 @@ R('/admin/member/:id', 'تفاصيل العضو', async (v, id) => {
       <div class="stat"><div class="k">الترتيب</div><div class="v">${d.rank ? '#' + d.rank.rank : '—'}</div><div class="s">${d.rank ? `من ${d.rank.total}` : ''}</div></div>
       <div class="stat"><div class="k">التسجيل / آخر ظهور</div><div style="font-weight:700;margin-top:4px">${fmtDate(u.created_at, false)}</div><div class="s">${ago(u.last_seen, true)} · ${d.sessions} جلسة</div></div></div>
     ${u.role !== 'MEMBER' ? `<div class="card"><h3>الصلاحيات الفعلية</h3><div class="btns">${d.permissions.map(p => `<span class="badge b-gray">${esc(p)}</span>`).join('') || '—'}</div></div>` : ''}
-    <div class="tabs" id="mt">${[['tx', `عمليات النقاط (${d.transactions.length})`], ['req', `طلبات النقاط (${d.requests.length})`], ['con', `المسابقات (${d.contests.length})`], ['rew', `المكافآت والجوائز (${d.rewards.length + d.contest_wins.length})`], ['act', `النشاطات (${d.activity.length})`]].map(([k, t]) => `<button class="tab ${tab === k ? 'on' : ''}" data-t="${k}">${t}</button>`).join('')}</div>
+    <div class="tabs" id="mt">${[['tx', `عمليات النقاط (${d.transactions.length})`],  ...(RQ() ? [['req', `طلبات النقاط (${d.requests.length})`]] : []), ['con', `المسابقات (${d.contests.length})`], ['rew', `المكافآت والجوائز (${d.rewards.length + d.contest_wins.length})`], ['act', `النشاطات (${d.activity.length})`]].map(([k, t]) => `<button class="tab ${tab === k ? 'on' : ''}" data-t="${k}">${t}</button>`).join('')}</div>
     <div class="card tight" id="mtc"></div>`;
   const panes = {
     tx: () => txTable(d.transactions, { canReverse: can('points.reverse') }),
@@ -779,6 +796,7 @@ R('/admin/transactions', 'سجل النقاط', async (v, q) => {
 
 // ---- طلبات النقاط
 R('/admin/requests', 'طلبات النقاط', async (v, q) => {
+  if (!RQ()) return go('#/home');
   const st = q?.status ?? 'pending';
   const r = await GET(`/api/admin/requests?status=${st}&size=100`);
   const c = r.counts;
@@ -1043,7 +1061,7 @@ R('/admin/settings', 'إعدادات الموقع', async (v) => {
     <div class="card"><h3>📝 التسجيل</h3>${chk('registration_enabled', 'السماح بالتسجيل العام', 'عند الإيقاف، الإدارة فقط تضيف الأعضاء.')}</div>
     <div class="card"><h3>💎 قواعد النقاط</h3>${num('max_points_per_operation', 'الحد الأقصى لعملية نقاط واحدة', '0 = بلا حد', 'min="0"')}
       ${chk('allow_negative_balance', 'السماح بأن يصبح الرصيد سالباً عند الخصم')}${chk('staff_can_award_self', 'السماح للمشرفين بتعديل نقاط حساباتهم', 'يُنصح بإبقائه متوقفاً لمنع التلاعب.')}</div>
-    <div class="card"><h3>📥 طلبات النقاط</h3>${chk('requests_enabled', 'تفعيل طلبات النقاط')}${num('request_max_points', 'الحد الأقصى للنقاط في الطلب', '', 'min="1"')}${num('request_daily_limit', 'عدد الطلبات اليومي لكل عضو', '0 = بلا حد', 'min="0"')}</div>
+    ${RQ() ? `<div class="card"><h3>📥 طلبات النقاط</h3>${chk('requests_enabled', 'تفعيل طلبات النقاط')}${num('request_max_points', 'الحد الأقصى للنقاط في الطلب', '', 'min="1"')}${num('request_daily_limit', 'عدد الطلبات اليومي لكل عضو', '0 = بلا حد', 'min="0"')}</div>` : ''}
     <div class="card"><h3>🏆 الترتيب</h3>${chk('leaderboard_include_staff', 'إظهار المشرفين في لوحة الترتيب', 'المالك لا يظهر في الترتيب أبداً. المشرفون غير مؤهلين للمكافآت في كل الأحوال.')}</div>
     <div class="card"><h3>🎖️ المستويات</h3>${chk('levels_enabled', 'تفعيل نظام المستويات')}<a href="#/admin/levels" class="small">إدارة المستويات ←</a></div>
     <div class="card"><h3>🎯 المسابقات</h3>${chk('contests_enabled', 'تفعيل المشاركة في المسابقات')}${chk('contest_require_entry_approval', 'المشاركات تتطلب موافقة الإدارة', 'عند الإيقاف تُقبل المشاركات تلقائياً.')}</div>
@@ -1057,7 +1075,7 @@ R('/admin/settings', 'إعدادات الموقع', async (v) => {
       ${chk('notify_points_added', 'إضافة نقاط')}${chk('notify_points_deducted', 'خصم نقاط')}${chk('notify_request_approved', 'قبول طلب النقاط')}${chk('notify_request_rejected', 'رفض طلب النقاط')}
       ${chk('notify_announcement', 'نشر إعلان جديد')}${chk('notify_contest_start', 'بدء مسابقة جديدة')}${chk('notify_contest_win', 'الفوز بمسابقة')}${chk('notify_reward', 'الحصول على مكافأة')}${chk('notify_level_change', 'تغيّر المستوى')}</div>
     <div class="card"><h3>🛡️ صلاحيات المشرفين</h3><p class="small muted">تُدار لكل مشرف بشكل مستقل.</p><a class="btn" href="#/admin/staff">إدارة المشرفين والصلاحيات ←</a>
-      <h3 style="margin-top:16px">⬇️ التصدير</h3><div class="btns">${['members', 'transactions', 'requests', 'rewards', 'activity'].map(w => `<a class="btn sm" href="/api/admin/export/${w}" download>${{ members: 'الأعضاء', transactions: 'العمليات', requests: 'الطلبات', rewards: 'المكافآت', activity: 'النشاطات' }[w]}</a>`).join('')}</div></div>
+      <h3 style="margin-top:16px">⬇️ التصدير</h3><div class="btns">${['members', 'transactions', ...(RQ() ? ['requests'] : []), 'rewards', 'activity'].map(w => `<a class="btn sm" href="/api/admin/export/${w}" download>${{ members: 'الأعضاء', transactions: 'العمليات', requests: 'الطلبات', rewards: 'المكافآت', activity: 'النشاطات' }[w]}</a>`).join('')}</div></div>
     </div><div class="card" style="position:sticky;bottom:10px;display:flex;gap:10px;align-items:center"><button class="btn primary">💾 حفظ الإعدادات</button><span class="small muted">كل تغيير يُسجل في سجل النشاطات.</span></div></form>`;
   $('#sf').onsubmit = async (e) => {
     e.preventDefault();

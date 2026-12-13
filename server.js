@@ -228,13 +228,15 @@ app.get('/api/me', auth, H((req, res) => {
     permissions: C.permissionsOf(u),
     site_name: getSetting('site_name'),
     requests_enabled: settingBool('requests_enabled'),
+    requests_feature: process.env.ENABLE_POINT_REQUESTS === '1',
     contests_enabled: settingBool('contests_enabled'),
     rank: C.rankOf(u.id),
+    owner: db.prepare(`SELECT id, display_name, username, avatar, membership_no, bio FROM users WHERE role = 'OWNER' AND deleted = 0 ORDER BY id LIMIT 1`).get() || null,
     level: lvl, next_level: next,
     unread_notifications: db.prepare('SELECT COUNT(*) c FROM notifications WHERE user_id = ? AND is_read = 0').get(u.id).c,
     new_announcements: db.prepare(`SELECT COUNT(*) c FROM announcements a WHERE a.publish_at <= ? AND (a.expires_at IS NULL OR a.expires_at > ?)
         AND NOT EXISTS (SELECT 1 FROM announcement_reads r WHERE r.announcement_id = a.id AND r.user_id = ?)`).get(t, t, u.id).c,
-    pending_requests: can(u, 'requests.review') ? db.prepare(`SELECT COUNT(*) c FROM point_requests WHERE status = 'pending'`).get().c : 0,
+    pending_requests: can(u, 'requests.review') && process.env.ENABLE_POINT_REQUESTS === '1' ? db.prepare(`SELECT COUNT(*) c FROM point_requests WHERE status = 'pending'`).get().c : 0,
   });
 }));
 
@@ -397,6 +399,10 @@ app.delete('/api/notifications', auth, H((req, res) => {
 // =====================================================================
 // طلبات النقاط
 // =====================================================================
+// الميزة متوقفة افتراضياً (طلب المالك). لإعادتها: متغير البيئة ENABLE_POINT_REQUESTS=1
+const REQUESTS_FEATURE = process.env.ENABLE_POINT_REQUESTS === '1';
+app.use(['/api/requests', '/api/admin/requests'], (req, res, next) =>
+  REQUESTS_FEATURE ? next() : res.status(404).json({ error: 'ميزة طلب النقاط غير متاحة في هذا الموقع' }));
 app.get('/api/requests/mine', auth, H((req, res) => {
   res.json({
     enabled: settingBool('requests_enabled'), max_points: settingInt('request_max_points'), daily_limit: settingInt('request_daily_limit'),
