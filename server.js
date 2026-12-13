@@ -1245,7 +1245,14 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'المسار غير
 for (const f of ['app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'])
   app.get('/' + f, (req, res) => res.sendFile(path.join(__dirname, f)));
 app.get('/sw.js', (req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.sendFile(path.join(__dirname, 'sw.js')); });
-app.get('/{*splat}', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+
+// الصفحة الرئيسية مع رقم نسخة لملفات الواجهة: بعد كل تحديث يحمّل المتصفح النسخة الجديدة تلقائياً
+const fileVer = (f) => { try { return crypto.createHash('md5').update(fs.readFileSync(path.join(__dirname, f))).digest('hex').slice(0, 10); } catch (_) { return Date.now().toString(36); } };
+const INDEX_HTML = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8')
+  .replace('href="/style.css"', `href="/style.css?v=${fileVer('style.css')}"`)
+  .replace('src="/app.js"', `src="/app.js?v=${fileVer('app.js')}"`);
+const sendIndex = (req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.type('html').send(INDEX_HTML); };
+app.get('/{*splat}', sendIndex);
 
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   if (req.file) fs.unlink(req.file.path, () => {}); // لا نترك ملفات لعمليات فاشلة
