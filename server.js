@@ -286,6 +286,27 @@ app.get('/api/me/activity', auth, H((req, res) => {
 // الترتيب والمستويات
 // =====================================================================
 app.get('/api/leaderboard', auth, H((req, res) => {
+  if (req.query.period === 'reward') {
+    // ترتيب فترة المكافأة الحالية: النقاط المكتسبة خلال الفترة فقط
+    C.runScheduler();
+    const t = now();
+    const p = db.prepare(`SELECT * FROM reward_periods WHERE status != 'cancelled' AND period_type = ? AND start_at <= ? AND end_at > ? ORDER BY id DESC LIMIT 1`)
+      .get(getSetting('reward_period_type'), t, t)
+      || db.prepare(`SELECT * FROM reward_periods WHERE status != 'cancelled' AND start_at <= ? AND end_at > ? ORDER BY end_at ASC LIMIT 1`).get(t, t);
+    if (!p) return res.json({ period: 'reward', reward: null, rows: [], mine: null });
+    const rows = db.prepare(`SELECT u.id, u.membership_no, u.username, u.display_name, u.avatar, u.balance, l.name AS level_name, l.color AS level_color,
+        COALESCE((SELECT SUM(tr.delta) FROM point_transactions tr WHERE tr.user_id = u.id AND tr.created_at >= ? AND tr.created_at < ?), 0) AS points
+      FROM users u LEFT JOIN levels l ON l.id = u.level_id
+      WHERE u.deleted = 0 AND u.status = 'active' AND u.role = 'MEMBER'
+      AND EXISTS (SELECT 1 FROM point_transactions tr WHERE tr.user_id = u.id AND tr.created_at >= ? AND tr.created_at < ?)
+      ORDER BY points DESC, u.balance DESC, u.id ASC LIMIT 200`).all(p.start_at, p.end_at, p.start_at, p.end_at)
+      .filter(r => r.points > 0)
+      .map((r, i) => ({ ...r, rank: i + 1, eligible: r.points >= p.min_points }));
+    const winners = db.prepare('SELECT user_id FROM reward_winners WHERE period_id = ?').all(p.id).map(w => w.user_id);
+    return res.json({ period: 'reward', reward: { id: p.id, title: p.title, amount: p.amount, currency: p.currency, winners_count: p.winners_count,
+      min_points: p.min_points, start_at: p.start_at, end_at: p.end_at, period_type: p.period_type, winners }, rows, mine: rows.find(r => r.id === req.user.id) || null,
+      my_points: C.periodPoints(req.user.id, p.start_at, p.end_at) });
+  }
   const period = ['day', 'week', 'month', 'all'].includes(req.query.period) ? req.query.period : 'all';
   const rows = C.leaderboard(period, 200);
   const mine = rows.find(r => r.id === req.user.id) || null;

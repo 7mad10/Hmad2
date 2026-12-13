@@ -262,3 +262,12 @@ table.t { width: 100%; border-collapse: collapse; }
 /* بطاقة تفعيل إشعارات الجوال */
 .push-card { border-color: rgba(212,167,58,.4); background: linear-gradient(135deg, rgba(212,167,58,.12), rgba(255,255,255,.02)); }
 .push-card ol li { margin: 2px 0; }
+
+/* بطاقة فترة المكافأة في الترتيب */
+.reward-hero { background: linear-gradient(160deg, #3a2a08 0%, #160f04 60%, #0a0703 100%); border-color: rgba(212,167,58,.5); }
+.reward-hero::after { content: "$"; font-family: var(--head); }
+.reward-hero .live { background: rgba(212,167,58,.18); color: var(--gold2); border-color: rgba(212,167,58,.45); }
+.reward-hero .live i { background: var(--g2); }
+.tabs { overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { flex-shrink: 0; }

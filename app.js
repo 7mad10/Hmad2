@@ -564,12 +564,43 @@ R('/notifications', 'الإشعارات', async (v) => {
 });
 
 R('/leaderboard', 'لوحة الترتيب', async (v, q) => {
-  const period = ['day', 'week', 'month', 'all'].includes(q?.period) ? q.period : 'all';
+  const period = ['reward', 'day', 'week', 'month', 'all'].includes(q?.period) ? q.period : 'all';
   const r = await GET(`/api/leaderboard?period=${period}`);
-  const lbl = { day: 'اليوم', week: 'هذا الأسبوع', month: 'هذا الشهر', all: 'الإجمالي' };
+  const lbl = { reward: '💰 المكافأة', day: 'اليوم', week: 'هذا الأسبوع', month: 'هذا الشهر', all: 'الإجمالي' };
   const [a, b, c] = r.rows;
   const pod = (x, cls, n) => x ? `<div class="pod ${cls}"><span class="av-wrap">${avatar(x, 'md')}</span><div class="nm">${esc(x.display_name)}</div><div class="pts">${nf(x.points)}</div><div class="base">${n}</div></div>` : `<div class="pod ${cls}"><div class="av" style="margin:0 auto 8px">—</div><div class="nm muted">فارغ</div><div class="base">${n}</div></div>`;
-  v.innerHTML = `<div class="tabs">${Object.entries(lbl).map(([k, t]) => `<a class="tab ${k === period ? 'on' : ''}" href="#/leaderboard?period=${k}">${t}</a>`).join('')}</div>
+  const tabs = `<div class="tabs">${Object.entries(lbl).map(([k, t]) => `<a class="tab ${k === period ? 'on' : ''}" href="#/leaderboard?period=${k}">${t}</a>`).join('')}</div>`;
+  if (period === 'reward') {
+    const p = r.reward;
+    if (!p) { v.innerHTML = tabs + '<div class="card empty">لا توجد فترة مكافأة حالية</div>'; return; }
+    const isMember = ME.user.role === 'MEMBER';
+    const me = r.mine;
+    const leader = r.rows[0];
+    const need = Math.max(0, p.min_points - (r.my_points || 0));
+    const gap = me && me.rank > 1 ? leader.points - me.points + 1 : 0;
+    v.innerHTML = tabs + `
+      <div class="hero-contest reward-hero">
+        <span class="live"><i></i>فترة المكافأة الحالية</span>
+        <h2 style="margin:10px 0 2px;font-size:22px">${p.period_type === 'weekly' ? 'مكافأة الأسبوع' : 'مكافأة الأسبوعين'}</h2>
+        <div class="small" style="color:#f3e2b0">الجائزة: <b class="gold" style="font-size:18px" dir="ltr">${p.currency === 'USD' ? '$' + nf(p.amount) : `${nf(p.amount)} ${esc(p.currency)}`}</b> ${p.winners_count > 1 ? `لكل فائز (${p.winners_count} فائزين)` : 'للفائز'} · الحد الأدنى ${nf(p.min_points)} نقطة</div>
+        <div class="small muted" style="margin-top:4px">من ${fmtDate(p.start_at, false)} إلى ${fmtDate(new Date(new Date(p.end_at) - 1000).toISOString(), false)}</div>
+        <div class="cdown" data-end="${p.end_at}"><div><b>00</b><small>يوم</small></div><div><b>00</b><small>ساعة</small></div><div><b>00</b><small>دقيقة</small></div><div><b>00</b><small>ثانية</small></div></div>
+      </div>
+      ${isMember ? `<div class="gapline">${me
+        ? (me.rank === 1 ? `👑 <span>أنت <b class="gold">الأول</b> بنقاط هالفترة — <b class="gold">${nf(me.points)}</b> نقطة. حافظ على مركزك!</span>`
+          : `⚡ <span>مركزك <b class="gold">#${me.rank}</b> بـ ${nf(me.points)} نقطة — باقي <b class="gold">${nf(gap)} نقطة</b> وتصير الأول</span>`)
+        : `🎯 <span>ما كسبت نقاط بهالفترة بعد${need ? ` — تحتاج <b class="gold">${nf(need)} نقطة</b> حتى تتأهل` : ''}</span>`}</div>` : ''}
+      ${r.rows.length ? `<div class="podium">${pod(b, 'p2', 2)}${pod(a, 'p1', 1)}${pod(c, 'p3', 3)}</div>` : ''}
+      <div class="card tight"><div style="padding:14px"><h3>ترتيب المكافأة</h3><div class="small muted">النقاط المكتسبة خلال هالفترة بس — الرصيد الكلي ما يتأثر. اختيار الفائز يكون من الإدارة بعد نهاية الفترة.</div></div>
+        ${r.rows.length ? `<div class="scroll"><table class="t"><thead><tr><th>المركز</th><th>العضو</th><th>نقاط الفترة</th><th>الأهلية</th></tr></thead><tbody>
+        ${r.rows.map(x => `<tr class="${x.id === ME.user.id ? 'lb-me' : ''}"><td><b>${x.rank <= 3 ? ['🥇', '🥈', '🥉'][x.rank - 1] : '#' + x.rank}</b></td><td>${who(x)}</td>
+          <td class="gold"><b>${nf(x.points)}</b></td><td>${p.winners.includes(x.id) ? '<span class="badge b-gold">🏆 الفائز</span>' : x.eligible ? '<span class="badge b-green">مؤهل</span>' : `<span class="badge b-gray">باقي ${nf(p.min_points - x.points)}</span>`}</td></tr>`).join('')}</tbody></table></div>`
+        : '<div class="empty">ما أحد كسب نقاط بهالفترة بعد — كن الأول!</div>'}
+      </div>`;
+    animateHome(v);
+    return;
+  }
+  v.innerHTML = tabs + `
     ${r.rows.length ? `<div class="podium">${pod(b, 'p2', 2)}${pod(a, 'p1', 1)}${pod(c, 'p3', 3)}</div>` : ''}
     <div class="card tight"><div style="padding:14px"><h3>الترتيب ${lbl[period]}</h3>${period !== 'all' ? `<div class="small muted">النقاط المكتسبة منذ ${fmtDate(r.since)} (صافي الإضافة والخصم)</div>` : '<div class="small muted">حسب رصيد النقاط الحالي</div>'}</div>
       ${r.rows.length ? `<div class="scroll"><table class="t"><thead><tr><th>المركز</th><th>العضو</th><th>المستوى</th><th>${period === 'all' ? 'الرصيد' : 'نقاط الفترة'}</th>${period !== 'all' ? '<th>الرصيد</th>' : ''}</tr></thead><tbody>
@@ -635,7 +666,7 @@ R('/rewards', 'المكافآت', async (v) => {
         <div class="stat"><div class="k">نقاطي في الفترة</div><div class="v ${p.me_eligible ? 'plus' : ''}">${nf(p.my_points)}</div><div class="s">${p.me_eligible ? '✅ أنت مؤهل' : ME.user.role !== 'MEMBER' ? 'المشرفون غير مؤهلين' : `❌ غير مؤهل بعد (الحد الأدنى ${p.min_points})`}</div></div></div>
       <div class="confirm-box"><b>شروط الاستحقاق:</b> ${esc(p.conditions)}<br><span class="small muted">الحد الأدنى من النقاط المكتسبة خلال الفترة: ${nf(p.min_points)} · الحساب يجب أن يكون نشطاً · اختيار الفائز وتأكيده يتم من الإدارة بعد انتهاء الفترة.</span></div>
       ${p.winners.length ? `<h3>الفائز</h3>${p.winners.map(rewardWinnerRow).join('')}` : ''}
-      <h3 style="margin-top:12px">الأعضاء المؤهلون (${p.eligible_count})</h3>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px"><h3 style="margin:0">الأعضاء المؤهلون (${p.eligible_count})</h3><a class="small" href="#/leaderboard?period=reward">ترتيب المكافأة ←</a></div>
       ${p.eligible.length ? `<div class="scroll"><table class="t"><thead><tr><th>#</th><th>العضو</th><th>نقاط الفترة</th></tr></thead><tbody>${p.eligible.map((e, i) => `<tr class="${e.id === ME.user.id ? 'lb-me' : ''}"><td>${i + 1}</td><td>${who(e)}</td><td class="gold"><b>${nf(e.period_points)}</b></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا يوجد أعضاء مؤهلون بعد في هذه الفترة</div>'}
     </div>`).join('') || '<div class="card empty">لا توجد فترة مكافآت حالية</div>'}
     <div class="card tight"><div style="padding:14px"><h3>📜 سجل الفترات والفائزين السابقين</h3></div>
