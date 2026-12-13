@@ -439,11 +439,16 @@ R('/requests', 'طلب نقاط', async (v) => {
 R('/notifications', 'الإشعارات', async (v) => {
   const load = async (pg = 1) => {
     const r = await GET(`/api/notifications?page=${pg}&size=30`);
-    v.innerHTML = `<div class="card tight"><div class="card-h" style="padding:14px 14px 0"><h3>الإشعارات (${r.unread} غير مقروء)</h3><div class="spacer"></div>${r.unread ? '<button class="btn sm" id="ra">✔️ تحديد الكل كمقروء</button>' : ''}</div>
+    v.innerHTML = `<div class="card tight"><div class="card-h" style="padding:14px 14px 0"><h3>الإشعارات (${r.unread} غير مقروء)</h3><div class="spacer"></div>
+        ${r.unread ? '<button class="btn sm" id="ra">✔️ تحديد الكل كمقروء</button>' : ''}${r.total ? '<button class="btn sm danger" id="da">🗑️ حذف الإشعارات</button>' : ''}</div>
       ${r.rows.map(n => `<div class="list-item ${n.is_read ? '' : 'unread'}"><div class="grow"><b>${esc(n.title)}</b><div>${esc(n.body || '')}</div><div class="small muted">${fmtDate(n.created_at)}</div></div>
-        <div class="btns">${n.link ? `<a class="btn sm" href="${esc(n.link)}" data-open="${n.id}">فتح</a>` : ''}${n.is_read ? '' : `<button class="btn sm" data-read="${n.id}">مقروء</button>`}</div></div>`).join('') || '<div class="empty">لا توجد إشعارات</div>'}
+        <div class="btns">${n.link ? `<a class="btn sm" href="${esc(n.link)}" data-open="${n.id}">فتح</a>` : ''}${n.is_read ? '' : `<button class="btn sm" data-read="${n.id}">مقروء</button>`}<button class="btn sm danger" data-del="${n.id}" aria-label="حذف الإشعار">🗑️</button></div></div>`).join('') || '<div class="empty">لا توجد إشعارات</div>'}
       ${pager(r, load)}</div>`;
     const ra = $('#ra'); if (ra) ra.onclick = async () => { await POST('/api/notifications/read-all'); reload(); };
+    const da = $('#da'); if (da) da.onclick = () => modal({ title: 'حذف الإشعارات', okText: 'حذف', okClass: 'danger',
+      body: `<label class="check"><input type="radio" name="which" value="read" checked> حذف المقروءة فقط</label><label class="check"><input type="radio" name="which" value="all"> حذف كل الإشعارات (${r.total})</label><p class="small muted">الحذف نهائي.</p>`,
+      onOk: async (f) => { const x = await DEL('/api/notifications' + (fd(f).which === 'read' ? '?read=1' : '')); toast(x.deleted ? `تم حذف ${x.deleted} إشعار` : 'لا توجد إشعارات مقروءة للحذف'); reload(); } });
+    $$('[data-del]', v).forEach(b => b.onclick = async () => { try { await DEL(`/api/notifications/${b.dataset.del}`); b.closest('.list-item').remove(); toast('تم حذف الإشعار'); } catch (e) { toast(e.message, true); } });
     $$('[data-read]', v).forEach(b => b.onclick = async () => { await POST(`/api/notifications/${b.dataset.read}/read`); reload(); });
     $$('[data-open]', v).forEach(b => b.addEventListener('click', () => POST(`/api/notifications/${b.dataset.open}/read`).catch(() => {})));
   };
@@ -955,7 +960,7 @@ R('/admin/announcements', 'إدارة الإعلانات', async (v) => {
   $('#na').onclick = () => modal({ title: 'إعلان جديد', okText: 'نشر', wide: true, body: annForm(), onOk: async (f) => { await POST('/api/admin/announcements', annData(f)); toast('تم نشر الإعلان'); reload(); } });
   $$('[data-ed]', v).forEach(b => b.onclick = () => { const a = r.rows.find(x => x.id === +b.dataset.ed); modal({ title: 'تعديل الإعلان', wide: true, body: annForm(a), onOk: async (f) => { await PUT(`/api/admin/announcements/${a.id}`, annData(f)); toast('تم الحفظ'); reload(); } }); });
   $$('[data-pin]', v).forEach(b => b.onclick = async () => { try { await POST(`/api/admin/announcements/${b.dataset.pin}/pin`); reload(); } catch (e) { toast(e.message, true); } });
-  $$('[data-del]', v).forEach(b => b.onclick = async () => { if (await confirmBox('حذف الإعلان', 'حذف هذا الإعلان نهائياً؟', 'حذف', 'danger')) { try { await DEL(`/api/admin/announcements/${b.dataset.del}`); toast('حُذف الإعلان'); reload(); } catch (e) { toast(e.message, true); } } });
+  $$('[data-del]', v).forEach(b => b.onclick = async () => { if (await confirmBox('حذف الإعلان', 'حذف هذا الإعلان نهائياً؟ سيُحذف إشعاره أيضاً من عند كل الأعضاء.', 'حذف', 'danger')) { try { const x = await DEL(`/api/admin/announcements/${b.dataset.del}`); toast(`حُذف الإعلان${x.notifications_removed ? ` و${x.notifications_removed} إشعار` : ''}`); reload(); } catch (e) { toast(e.message, true); } } });
 }, 'announcements.manage');
 
 // ---- المستويات

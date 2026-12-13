@@ -351,9 +351,14 @@ app.post('/api/admin/announcements/:id/pin', perm('announcements.manage'), H((re
 app.delete('/api/admin/announcements/:id', perm('announcements.manage'), H((req, res) => {
   const a = db.prepare('SELECT * FROM announcements WHERE id = ?').get(req.params.id);
   if (!a) fail(404, 'الإعلان غير موجود');
-  db.prepare('DELETE FROM announcements WHERE id = ?').run(a.id);
-  log(req.user.id, 'announcement_delete', 'announcement', a.id, { title: a.title }, ip(req));
-  res.json({ ok: true });
+  const n = tx(() => {
+    db.prepare('DELETE FROM announcements WHERE id = ?').run(a.id);
+    // حذف إشعار هذا الإعلان من عند كل الأعضاء
+    const n = Number(db.prepare(`DELETE FROM notifications WHERE type = 'announcement' AND link = ?`).run(`#/announcement/${a.id}`).changes);
+    log(req.user.id, 'announcement_delete', 'announcement', a.id, { title: a.title, notifications_removed: n }, ip(req));
+    return n;
+  });
+  res.json({ ok: true, notifications_removed: n });
 }));
 
 // =====================================================================
@@ -376,6 +381,17 @@ app.post('/api/notifications/:id/read', auth, H((req, res) => {
 app.post('/api/notifications/read-all', auth, H((req, res) => {
   db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0').run(req.user.id);
   res.json({ ok: true });
+}));
+app.delete('/api/notifications/:id', auth, H((req, res) => {
+  const r = db.prepare('DELETE FROM notifications WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+  if (!r.changes) fail(404, 'الإشعار غير موجود');
+  res.json({ ok: true });
+}));
+app.delete('/api/notifications', auth, H((req, res) => {
+  // read=1: حذف المقروءة فقط، وإلا حذف كل إشعاراتي
+  const onlyRead = req.query.read === '1';
+  const r = db.prepare(`DELETE FROM notifications WHERE user_id = ? ${onlyRead ? 'AND is_read = 1' : ''}`).run(req.user.id);
+  res.json({ ok: true, deleted: Number(r.changes) });
 }));
 
 // =====================================================================
@@ -794,8 +810,11 @@ app.delete('/api/admin/contests/:id', perm('contests.manage'), H((req, res) => {
   const c = db.prepare('SELECT * FROM contests WHERE id = ?').get(req.params.id);
   if (!c) fail(404, 'المسابقة غير موجودة');
   if (db.prepare('SELECT 1 FROM contest_entries WHERE contest_id = ?').get(c.id)) fail(400, 'لا يمكن حذف مسابقة لديها مشاركات — يمكنك إغلاقها أو إنهاؤها');
-  db.prepare('DELETE FROM contests WHERE id = ?').run(c.id);
-  log(req.user.id, 'contest_delete', 'contest', c.id, { title: c.title }, ip(req));
+  tx(() => {
+    db.prepare('DELETE FROM contests WHERE id = ?').run(c.id);
+    const n = Number(db.prepare(`DELETE FROM notifications WHERE type = 'contest_start' AND link = ?`).run(`#/contest/${c.id}`).changes);
+    log(req.user.id, 'contest_delete', 'contest', c.id, { title: c.title, notifications_removed: n }, ip(req));
+  });
   res.json({ ok: true });
 }));
 app.get('/api/admin/contests/:id/entries', perm('contests.manage', 'contests.entries', 'contests.winners'), H((req, res) => {
