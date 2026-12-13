@@ -8,6 +8,7 @@ const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const { db, tx, now, getSetting, settingBool, settingInt, allSettings, DEFAULT_SETTINGS, DATA_DIR } = require('./db');
 const C = require('./core');
+const push = require('./push');
 const { fail, can, log, notify } = C;
 
 const app = express();
@@ -196,6 +197,8 @@ app.post('/api/auth/login', H((req, res) => {
 app.post('/api/auth/logout', H((req, res) => {
   const t = req.cookies[COOKIE];
   if (t) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(t));
+  // إيقاف إشعارات الجوال لهذا الجهاز حتى لا تصل لشخص آخر يستخدمه
+  if (req.user && req.body && req.body.endpoint) push.unsubscribe(req.user.id, req.body.endpoint);
   if (req.user) log(req.user.id, 'logout', 'user', req.user.id, null, ip(req));
   res.clearCookie(COOKIE, { path: '/' });
   res.json({ ok: true });
@@ -231,6 +234,7 @@ app.get('/api/me', auth, H((req, res) => {
     requests_feature: process.env.ENABLE_POINT_REQUESTS === '1',
     contests_enabled: settingBool('contests_enabled'),
     rank: C.rankOf(u.id),
+    push_devices: push.devicesOf(u.id),
     owner: db.prepare(`SELECT id, display_name, username, avatar, membership_no, bio FROM users WHERE role = 'OWNER' AND deleted = 0 ORDER BY id LIMIT 1`).get() || null,
     level: lvl, next_level: next,
     unread_notifications: db.prepare('SELECT COUNT(*) c FROM notifications WHERE user_id = ? AND is_read = 0').get(u.id).c,
@@ -598,7 +602,7 @@ app.post('/api/admin/members/:id/status', perm('members.status'), H((req, res) =
   const reason = status === 'active' ? null : str(req.body.reason, { min: 3, max: 300, name: 'السبب' });
   tx(() => {
     db.prepare('UPDATE users SET status = ?, status_reason = ? WHERE id = ?').run(status, reason, u.id);
-    if (status !== 'active') db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    if (status !== 'active') { db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); push.removeUser(u.id); }
     log(req.user.id, status === 'active' ? 'member_activate' : status === 'banned' ? 'member_ban' : 'member_suspend', 'user', u.id, { from: u.status, to: status, reason }, ip(req));
   });
   res.json({ ok: true });
@@ -625,6 +629,7 @@ app.delete('/api/admin/members/:id', perm('members.delete'), H((req, res) => {
     db.prepare(`UPDATE users SET deleted = 1, status = 'banned', status_reason = 'محذوف', username = ?, role = 'MEMBER', permissions = NULL WHERE id = ?`)
       .run(`deleted_${u.id}_${u.username}`, u.id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    push.removeUser(u.id);
     log(req.user.id, 'member_delete', 'user', u.id, { username: u.username, display_name: u.display_name, balance: u.balance }, ip(req));
   });
   res.json({ ok: true });
@@ -674,6 +679,75 @@ app.post('/api/admin/staff', ownerOnly, H((req, res) => {
     return u;
   });
   res.json({ ok: true, user: publicUser(u) });
+}));
+
+// =====================================================================
+// إشعارات الجوال (Web Push)
+// =====================================================================
+app.get('/api/push/key', auth, H((req, res) => res.json({ key: push.PUBLIC_KEY(), devices: push.devicesOf(req.user.id) })));
+app.post('/api/push/subscribe', auth, H((req, res) => {
+  if (!push.subscribe(req.user.id, req.body, req.get('user-agent'))) fail(400, 'بيانات اشتراك الإشعارات غير صالحة');
+  log(req.user.id, 'push_subscribe', 'user', req.user.id, { ua: String(req.get('user-agent') || '').slice(0, 120) }, ip(req));
+  res.json({ ok: true, devices: push.devicesOf(req.user.id) });
+}));
+app.post('/api/push/unsubscribe', auth, H((req, res) => {
+  push.unsubscribe(req.user.id, req.body.endpoint);
+  res.json({ ok: true, devices: push.devicesOf(req.user.id) });
+}));
+app.post('/api/push/test', auth, H((req, res) => {
+  if (!push.devicesOf(req.user.id)) fail(400, 'إشعارات الجوال غير مفعّلة على أي جهاز لحسابك');
+  notify(req.user.id, 'test', '🔔 إشعار تجريبي', 'إذا وصلك هذا على جوالك فالإشعارات تعمل بنجاح', '#/notifications');
+  res.json({ ok: true });
+}));
+
+// ---- إرسال إشعار يدوي من الإدارة
+app.get('/api/admin/broadcasts', perm('notifications.send'), H((req, res) => {
+  res.json({
+    rows: db.prepare(`SELECT b.*, s.display_name AS sender_name, t.display_name AS target_name, d.display_name AS deleted_by_name
+      FROM broadcasts b JOIN users s ON s.id = b.sender_id LEFT JOIN users t ON t.id = b.target_user_id LEFT JOIN users d ON d.id = b.deleted_by
+      ORDER BY b.id DESC LIMIT 100`).all(),
+    reach: db.prepare(`SELECT COUNT(DISTINCT p.user_id) AS users, COUNT(*) AS devices FROM push_subscriptions p JOIN users u ON u.id = p.user_id WHERE u.deleted = 0 AND u.status = 'active'`).get(),
+    members: db.prepare(`SELECT COUNT(*) c FROM users WHERE deleted = 0 AND status = 'active'`).get().c,
+  });
+}));
+app.post('/api/admin/broadcasts', perm('notifications.send'), H((req, res) => {
+  const title = str(req.body.title, { min: 2, max: 80, name: 'عنوان الإشعار' });
+  const body = str(req.body.body, { max: 300, optional: true, name: 'نص الإشعار' });
+  const LINKS = ['', '#/home', '#/announcements', '#/contests', '#/leaderboard', '#/rewards', '#/my-points', '#/notifications'];
+  let link = String(req.body.link || '');
+  if (/^#\/(announcement|contest)\/\d+$/.test(link)) { /* رابط لإعلان أو مسابقة محددة */ } else if (!LINKS.includes(link)) fail(400, 'رابط غير صالح');
+  const target = req.body.target === 'user' ? 'user' : 'all';
+  const result = tx(() => {
+    let targetId = null;
+    if (target === 'user') {
+      targetId = int(req.body.user_id, { min: 1, name: 'العضو' });
+      const u = db.prepare(`SELECT * FROM users WHERE id = ? AND deleted = 0 AND status = 'active'`).get(targetId);
+      if (!u) fail(404, 'العضو غير موجود أو حسابه غير نشط');
+    }
+    const bid = Number(db.prepare('INSERT INTO broadcasts(title, body, link, target_user_id, sender_id, created_at) VALUES (?,?,?,?,?,?)')
+      .run(title, body, link || null, targetId, req.user.id, now()).lastInsertRowid);
+    const r = db.prepare(`INSERT INTO notifications(user_id, type, title, body, link, created_at, batch_id)
+      SELECT id, 'broadcast', ?, ?, ?, ?, ? FROM users WHERE deleted = 0 AND status = 'active' ${target === 'user' ? 'AND id = ?' : ''}`)
+      .run(...[title, body, link || null, now(), bid, ...(targetId ? [targetId] : [])]);
+    const n = Number(r.changes), last = Number(r.lastInsertRowid);
+    db.prepare('UPDATE broadcasts SET recipients = ? WHERE id = ?').run(n, bid);
+    if (n) push.enqueue(last - n + 1, last);
+    log(req.user.id, 'notification_send', 'broadcast', bid, { title, target, user_id: targetId, recipients: n }, ip(req));
+    return { id: bid, recipients: n };
+  });
+  res.json({ ok: true, ...result });
+}));
+app.delete('/api/admin/broadcasts/:id', perm('notifications.send'), H((req, res) => {
+  const b = db.prepare('SELECT * FROM broadcasts WHERE id = ?').get(req.params.id);
+  if (!b) fail(404, 'الإشعار غير موجود');
+  if (b.deleted_at) fail(409, 'تم حذف هذا الإشعار مسبقاً');
+  const n = tx(() => {
+    const n = Number(db.prepare('DELETE FROM notifications WHERE batch_id = ?').run(b.id).changes);
+    db.prepare('UPDATE broadcasts SET deleted_by = ?, deleted_at = ? WHERE id = ?').run(req.user.id, now(), b.id);
+    log(req.user.id, 'notification_delete', 'broadcast', b.id, { title: b.title, removed: n }, ip(req));
+    return n;
+  });
+  res.json({ ok: true, removed: n });
 }));
 
 // =====================================================================
@@ -1147,7 +1221,9 @@ app.get('/api/admin/export/:what', perm('export.data'), H((req, res) => {
 // =====================================================================
 app.use('/api', (req, res) => res.status(404).json({ error: 'المسار غير موجود' }));
 // نسخة الملفات المسطّحة: نقدّم ملفات الواجهة الثلاثة فقط (لا نكشف ملفات الخادم)
-for (const f of ['app.js', 'style.css']) app.get('/' + f, (req, res) => res.sendFile(path.join(__dirname, f)));
+for (const f of ['app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'])
+  app.get('/' + f, (req, res) => res.sendFile(path.join(__dirname, f)));
+app.get('/sw.js', (req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.sendFile(path.join(__dirname, 'sw.js')); });
 app.get('/{*splat}', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
@@ -1167,4 +1243,5 @@ if (require.main === module) {
   setInterval(() => { try { C.runScheduler(); db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now()); } catch (e) { console.error('scheduler', e); } }, 60000);
   app.listen(PORT, () => console.log(`MAFIA UNITED POINTS يعمل على http://localhost:${PORT}`));
 }
+app.push = push;
 module.exports = app;

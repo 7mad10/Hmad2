@@ -1,6 +1,7 @@
 'use strict';
 // المنطق الأساسي: الصلاحيات، النقاط، المستويات، الإشعارات، السجل
 const { db, tx, now, getSetting, settingBool, settingInt } = require('./db');
+const push = require('./push');
 
 // ===== الصلاحيات =====
 const PERMISSIONS = {
@@ -23,6 +24,7 @@ const PERMISSIONS = {
   'announcements.manage': 'إدارة الإعلانات',
   'activity.view': 'مشاهدة سجل النشاطات',
   'export.data': 'تصدير البيانات',
+  'notifications.send': 'إرسال إشعارات للأعضاء',
 };
 // صلاحيات لا تُمنح إلا لـ OWNER
 const OWNER_ONLY = ['staff.manage', 'settings.manage', 'levels.manage'];
@@ -31,8 +33,8 @@ const ROLE_DEFAULTS = {
   OWNER: Object.keys(PERMISSIONS),
   ADMIN: ['stats.view', 'members.view', 'members.create', 'members.edit', 'members.status', 'members.reset_password',
     'points.manage', 'points.reverse', 'points.log', 'requests.review', 'contests.manage', 'contests.entries',
-    'contests.winners', 'rewards.manage', 'rewards.winners', 'announcements.manage', 'activity.view'],
-  MODERATOR: ['stats.view', 'members.view', 'announcements.manage', 'contests.manage', 'contests.entries'],
+    'contests.winners', 'rewards.manage', 'rewards.winners', 'announcements.manage', 'activity.view', 'notifications.send'],
+  MODERATOR: ['stats.view', 'members.view', 'announcements.manage', 'contests.manage', 'contests.entries', 'notifications.send'],
   POINTS_MANAGER: ['members.view', 'points.manage', 'points.reverse', 'points.log', 'requests.review'],
   MEMBER: [],
 };
@@ -75,15 +77,19 @@ function log(actorId, action, targetType, targetId, details, ip) {
 function notify(userId, type, title, body, link) {
   const key = 'notify_' + type;
   if (getSetting(key) !== undefined && !settingBool(key)) return;
-  db.prepare(`INSERT INTO notifications(user_id, type, title, body, link, created_at) VALUES (?,?,?,?,?,?)`)
+  const r = db.prepare(`INSERT INTO notifications(user_id, type, title, body, link, created_at) VALUES (?,?,?,?,?,?)`)
     .run(userId, type, title, body ?? null, link ?? null, now());
+  const id = Number(r.lastInsertRowid);
+  push.enqueue(id, id); // يُرسل لجوال العضو بعد حفظ العملية
 }
 function notifyAllMembers(type, title, body, link) {
   const key = 'notify_' + type;
   if (getSetting(key) !== undefined && !settingBool(key)) return 0;
   const r = db.prepare(`INSERT INTO notifications(user_id, type, title, body, link, created_at)
      SELECT id, ?, ?, ?, ?, ? FROM users WHERE deleted = 0 AND status = 'active'`).run(type, title, body ?? null, link ?? null, now());
-  return Number(r.changes);
+  const n = Number(r.changes), last = Number(r.lastInsertRowid);
+  if (n) push.enqueue(last - n + 1, last);
+  return n;
 }
 
 // ===== المستويات =====

@@ -258,3 +258,7 @@ table.t { width: 100%; border-collapse: collapse; }
 /* خلفية القائمة الجانبية على الجوال: الضغط عليها يسكّر القائمة */
 .side-bd { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.65); backdrop-filter: blur(3px); z-index: 35; animation: fade .2s; }
 .side-x { display: none !important; }
+
+/* بطاقة تفعيل إشعارات الجوال */
+.push-card { border-color: rgba(212,167,58,.4); background: linear-gradient(135deg, rgba(212,167,58,.12), rgba(255,255,255,.02)); }
+.push-card ol li { margin: 2px 0; }

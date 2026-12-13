@@ -72,6 +72,7 @@ const ACTIONS = {
   reward_winner_cancel: 'إلغاء اختيار فائز', reward_deliver: 'تأكيد تسليم مكافأة', announcement_create: 'إنشاء إعلان', announcement_update: 'تعديل إعلان',
   announcement_delete: 'حذف إعلان', announcement_pin: 'تثبيت إعلان', announcement_unpin: 'إلغاء تثبيت إعلان', level_create: 'إنشاء مستوى', level_update: 'تعديل مستوى',
   level_delete: 'حذف مستوى', level_change: 'تغيّر مستوى عضو', staff_create: 'إنشاء مشرف', staff_permissions_update: 'تعديل صلاحيات مشرف', settings_update: 'تعديل الإعدادات', export: 'تصدير بيانات',
+  notification_send: 'إرسال إشعار', notification_delete: 'حذف إشعار مرسل', push_subscribe: 'تفعيل إشعارات الجوال',
 };
 function fmtDetails(d) {
   if (!d) return '';
@@ -136,6 +137,7 @@ function navItems() {
     [['contests.manage', 'contests.entries', 'contests.winners'], '#/admin/contests', '🎯 إدارة المسابقات'],
     [['rewards.manage', 'rewards.winners'], '#/admin/rewards', '💰 إدارة المكافآت'],
     ['announcements.manage', '#/admin/announcements', '📢 إدارة الإعلانات'],
+    ['notifications.send', '#/admin/notify', '📲 إرسال إشعار'],
     ['levels.manage', '#/admin/levels', '🎖️ المستويات'],
     ['staff.manage', '#/admin/staff', '🛡️ المشرفون والصلاحيات'],
     ['activity.view', '#/admin/activity', '🧾 سجل النشاطات'],
@@ -179,10 +181,94 @@ function renderShell(title) {
   $('#sidex').onclick = () => setMenu(false);
   $('#sidebd').onclick = () => setMenu(false);
   $('#side').addEventListener('click', (e) => { if (e.target.closest('a')) setMenu(false); });
-  $('#logout').onclick = async () => { await POST('/api/auth/logout').catch(() => {}); ME = null; go('#/login'); };
+  $('#logout').onclick = async () => {
+    let endpoint = null; try { const sub = await PUSH.current(); if (sub) { endpoint = sub.endpoint; await sub.unsubscribe(); } } catch (_) { /* */ }
+    await POST('/api/auth/logout', { endpoint }).catch(() => {}); ME = null; go('#/login');
+  };
   return $('#view');
 }
 async function refreshMe() { ME = await GET('/api/me'); document.title = ME.site_name; return ME; }
+
+
+// =====================================================================
+// إشعارات الجوال (Web Push)
+// =====================================================================
+const PUSH = {
+  supported: () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
+  isIOS: () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+  standalone: () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+  reg: null,
+  async register() {
+    if (!('serviceWorker' in navigator)) return null;
+    try { this.reg = await navigator.serviceWorker.register('/sw.js'); } catch (_) { this.reg = null; }
+    return this.reg;
+  },
+  async current() {
+    if (!this.supported()) return null;
+    const reg = this.reg || await this.register();
+    return reg ? reg.pushManager.getSubscription() : null;
+  },
+  // الحالة: unsupported | ios-install | denied | on | off
+  async state() {
+    if (this.isIOS() && !this.standalone()) return 'ios-install';
+    if (!this.supported()) return 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    const sub = await this.current();
+    return sub && Notification.permission === 'granted' ? 'on' : 'off';
+  },
+  async enable() {
+    if (this.isIOS() && !this.standalone()) throw new Error('على الآيفون: أضف الموقع للشاشة الرئيسية أولاً ثم افتحه منها');
+    if (!this.supported()) throw new Error('متصفحك لا يدعم إشعارات الجوال — استخدم Chrome أو Safari الحديث');
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error(perm === 'denied' ? 'رفضت الإذن — فعّله من إعدادات المتصفح للموقع' : 'لم يتم منح الإذن');
+    const reg = this.reg || await this.register();
+    if (!reg) throw new Error('تعذّر تشغيل خدمة الإشعارات');
+    await navigator.serviceWorker.ready;
+    const { key } = await GET('/api/push/key');
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - key.length % 4) % 4));
+      const appKey = Uint8Array.from(raw, c => c.charCodeAt(0));
+      try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey }); }
+      catch (e) { throw new Error('تعذّر الاشتراك في الإشعارات: ' + (e.message || e)); }
+    }
+    await POST('/api/push/subscribe', sub.toJSON());
+    return sub;
+  },
+  async disable() {
+    const sub = await this.current();
+    if (sub) { await POST('/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe().catch(() => {}); }
+  },
+  // يحدّث الاشتراك بصمت إذا كان الإذن ممنوحاً (مثلاً بعد تسجيل دخول جديد على نفس الجهاز)
+  async sync() {
+    try { if (this.supported() && Notification.permission === 'granted') { const sub = await this.current(); if (sub) await POST('/api/push/subscribe', sub.toJSON()); } } catch (_) { /* */ }
+  },
+};
+
+function pushInstructions(state) {
+  if (state === 'ios-install') return `<div class="confirm-box small"><b>📱 على الآيفون:</b><ol style="margin:6px 0 0;padding-right:18px;line-height:1.9">
+    <li>افتح الموقع من <b>Safari</b></li><li>اضغط زر المشاركة <b>⬆️</b> تحت الشاشة</li><li>اختر <b>«إضافة إلى الشاشة الرئيسية»</b></li>
+    <li>افتح الموقع من الأيقونة الجديدة وارجع لهذا الزر</li></ol><div class="muted" style="margin-top:4px">يحتاج iOS 16.4 أو أحدث.</div></div>`;
+  if (state === 'denied') return `<div class="confirm-box small">⛔ الإشعارات محظورة لهذا الموقع. افتح إعدادات المتصفح ← إعدادات المواقع ← الإشعارات، واسمح لهذا الموقع، ثم ارجع هنا.</div>`;
+  if (state === 'unsupported') return `<div class="confirm-box small">متصفحك الحالي لا يدعم إشعارات الجوال. جرّب Google Chrome على أندرويد، أو Safari على آيفون بعد إضافة الموقع للشاشة الرئيسية.</div>`;
+  return '';
+}
+async function pushCard(where) {
+  const st = await PUSH.state();
+  if (st === 'on') return where === 'home' ? '' : `<div class="card push-card"><div class="card-h"><h3>🔔 إشعارات الجوال</h3><span class="badge b-green">مفعّلة على هذا الجهاز</span></div>
+    <div class="btns"><button class="btn" id="pushtest">إرسال إشعار تجريبي لي</button><button class="btn ghost" id="pushoff">إيقاف على هذا الجهاز</button></div></div>`;
+  if (where === 'home') { try { if (localStorage.getItem('mup_push_dismiss') === '1') return ''; } catch (_) { /* */ } }
+  return `<div class="card push-card"><div class="card-h"><h3>🔔 فعّل إشعارات الجوال</h3>${where === 'home' ? '<div class="spacer"></div><button class="btn sm ghost" id="pushx" aria-label="إخفاء">✕</button>' : ''}</div>
+    <p class="small muted" style="margin:0 0 10px">توصلك الإعلانات والنقاط والمسابقات والمكافآت على جوالك حتى لو الموقع مسكّر.</p>
+    ${pushInstructions(st)}${st === 'off' ? '<button class="btn primary" id="pushon" style="width:100%">تفعيل الإشعارات</button>' : ''}</div>`;
+}
+function bindPushCard(root) {
+  const on = $('#pushon', root), off = $('#pushoff', root), test = $('#pushtest', root), x = $('#pushx', root);
+  if (on) on.onclick = async () => { on.disabled = true; try { await PUSH.enable(); toast('✅ تم تفعيل إشعارات الجوال'); reload(); } catch (e) { toast(e.message, true); on.disabled = false; } };
+  if (off) off.onclick = async () => { await PUSH.disable(); toast('تم إيقاف الإشعارات على هذا الجهاز'); reload(); };
+  if (test) test.onclick = async () => { try { await POST('/api/push/test'); toast('أُرسل — سيصلك خلال ثوانٍ'); } catch (e) { toast(e.message, true); } };
+  if (x) x.onclick = () => { try { localStorage.setItem('mup_push_dismiss', '1'); } catch (_) { /* */ } x.closest('.push-card').remove(); };
+}
 
 // ===== Router =====
 const routes = [];
@@ -239,6 +325,7 @@ async function authPage(kind) {
     const btn = $('button', e.target); btn.disabled = true;
     try {
       await POST(kind === 'login' ? '/api/auth/login' : kind === 'setup' ? '/api/setup' : '/api/auth/register', b);
+      PUSH.sync();
       go('#/home');
     } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
   };
@@ -317,6 +404,8 @@ R('/home', 'الرئيسية', async (v) => {
       </div>
     </div>`;
   animateHome(v);
+  const pc = await pushCard('home');
+  if (pc && v.isConnected) { v.insertAdjacentHTML('afterbegin', pc); bindPushCard(v); }
 });
 
 let homeTimers = [];
@@ -454,13 +543,15 @@ R('/requests', 'طلب نقاط', async (v) => {
 });
 
 R('/notifications', 'الإشعارات', async (v) => {
+  const pc = await pushCard('page');
   const load = async (pg = 1) => {
     const r = await GET(`/api/notifications?page=${pg}&size=30`);
-    v.innerHTML = `<div class="card tight"><div class="card-h" style="padding:14px 14px 0"><h3>الإشعارات (${r.unread} غير مقروء)</h3><div class="spacer"></div>
+    v.innerHTML = pc + `<div class="card tight"><div class="card-h" style="padding:14px 14px 0"><h3>الإشعارات (${r.unread} غير مقروء)</h3><div class="spacer"></div>
         ${r.unread ? '<button class="btn sm" id="ra">✔️ تحديد الكل كمقروء</button>' : ''}${r.total ? '<button class="btn sm danger" id="da">🗑️ حذف الإشعارات</button>' : ''}</div>
       ${r.rows.map(n => `<div class="list-item ${n.is_read ? '' : 'unread'}"><div class="grow"><b>${esc(n.title)}</b><div>${esc(n.body || '')}</div><div class="small muted">${fmtDate(n.created_at)}</div></div>
         <div class="btns">${n.link ? `<a class="btn sm" href="${esc(n.link)}" data-open="${n.id}">فتح</a>` : ''}${n.is_read ? '' : `<button class="btn sm" data-read="${n.id}">مقروء</button>`}<button class="btn sm danger" data-del="${n.id}" aria-label="حذف الإشعار">🗑️</button></div></div>`).join('') || '<div class="empty">لا توجد إشعارات</div>'}
       ${pager(r, load)}</div>`;
+    bindPushCard(v);
     const ra = $('#ra'); if (ra) ra.onclick = async () => { await POST('/api/notifications/read-all'); reload(); };
     const da = $('#da'); if (da) da.onclick = () => modal({ title: 'حذف الإشعارات', okText: 'حذف', okClass: 'danger',
       body: `<label class="check"><input type="radio" name="which" value="read" checked> حذف المقروءة فقط</label><label class="check"><input type="radio" name="which" value="all"> حذف كل الإشعارات (${r.total})</label><p class="small muted">الحذف نهائي.</p>`,
@@ -981,6 +1072,54 @@ R('/admin/announcements', 'إدارة الإعلانات', async (v) => {
   $$('[data-del]', v).forEach(b => b.onclick = async () => { if (await confirmBox('حذف الإعلان', 'حذف هذا الإعلان نهائياً؟ سيُحذف إشعاره أيضاً من عند كل الأعضاء.', 'حذف', 'danger')) { try { const x = await DEL(`/api/admin/announcements/${b.dataset.del}`); toast(`حُذف الإعلان${x.notifications_removed ? ` و${x.notifications_removed} إشعار` : ''}`); reload(); } catch (e) { toast(e.message, true); } } });
 }, 'announcements.manage');
 
+// ---- إرسال إشعار
+R('/admin/notify', 'إرسال إشعار', async (v) => {
+  const [r, anns, cons] = await Promise.all([GET('/api/admin/broadcasts'), GET('/api/announcements'), GET('/api/contests')]);
+  let target = null;
+  v.innerHTML = `<div class="grid g2" style="align-items:start">
+    <form class="card" id="nf"><h2>📲 إشعار جديد</h2>
+      <div class="confirm-box small">يصل لصفحة الإشعارات عند الأعضاء، وكإشعار على جوال كل عضو فعّل إشعارات الجوال
+        (<b class="gold">${nf(r.reach.users)}</b> من ${nf(r.members)} عضو · ${nf(r.reach.devices)} جهاز).</div>
+      <div class="field"><label>العنوان</label><input class="input" name="title" required minlength="2" maxlength="80" placeholder="اجتماع العائلة الليلة"></div>
+      <div class="field"><label>النص</label><textarea class="input" name="body" maxlength="300" style="min-height:80px" placeholder="الساعة 9 مساءً، الحضور إلزامي"></textarea></div>
+      <div class="field"><label>عند الضغط على الإشعار يفتح</label><select class="input" name="link">
+        <option value="">الصفحة الرئيسية</option><option value="#/announcements">الإعلانات</option><option value="#/contests">المسابقات</option>
+        <option value="#/leaderboard">الترتيب</option><option value="#/rewards">المكافآت</option><option value="#/my-points">نقاطي</option>
+        ${anns.rows.slice(0, 10).map(a => `<option value="#/announcement/${a.id}">إعلان: ${esc(a.title)}</option>`).join('')}
+        ${cons.rows.filter(c => c.status !== 'finished').slice(0, 10).map(c => `<option value="#/contest/${c.id}">مسابقة: ${esc(c.title)}</option>`).join('')}
+      </select></div>
+      <div class="field"><label>إلى</label><div class="tabs" style="margin:0"><label class="tab on" data-tg="all"><input type="radio" name="target" value="all" checked hidden>👥 كل الأعضاء</label><label class="tab" data-tg="user"><input type="radio" name="target" value="user" hidden>👤 عضو محدد</label></div></div>
+      <div class="field" id="ubox" style="display:none"><input class="input" id="us" placeholder="ابحث بالاسم أو رقم العضوية…" autocomplete="off"><div id="usr"></div><div id="sel" style="margin-top:8px"></div></div>
+      <button class="btn primary" style="width:100%">إرسال الإشعار</button>
+    </form>
+    <div class="card tight"><div style="padding:16px 16px 0"><h3>الإشعارات المرسلة</h3><p class="small muted">حذف إشعار مرسل يمسحه من عند كل الأعضاء اللي وصلهم.</p></div>
+      ${r.rows.length ? r.rows.map(b => `<div class="list-item"><div class="grow"><b>${esc(b.title)}</b> ${b.deleted_at ? '<span class="badge b-gray">محذوف</span>' : ''}
+        ${b.body ? `<div class="small">${esc(b.body)}</div>` : ''}<div class="small muted">${b.target_user_id ? `إلى ${esc(b.target_name)}` : 'إلى كل الأعضاء'} · ${nf(b.recipients)} مستلم · ${esc(b.sender_name)} · ${fmtDate(b.created_at)}</div>
+        ${b.deleted_at ? `<div class="small muted">حذفه ${esc(b.deleted_by_name)} · ${fmtDate(b.deleted_at)}</div>` : ''}</div>
+        ${b.deleted_at ? '' : `<button class="btn sm danger" data-bdel="${b.id}" aria-label="حذف">🗑️</button>`}</div>`).join('') : '<div class="empty">لم تُرسل أي إشعارات بعد</div>'}
+    </div></div>`;
+  $$('[data-tg]', v).forEach(l => l.onclick = () => { $$('[data-tg]', v).forEach(x => x.classList.remove('on')); l.classList.add('on'); $('input', l).checked = true; $('#ubox').style.display = l.dataset.tg === 'user' ? '' : 'none'; });
+  let tmr;
+  $('#us').oninput = (e) => { clearTimeout(tmr); tmr = setTimeout(async () => {
+    const q = e.target.value.trim(); if (!q) { $('#usr').innerHTML = ''; return; }
+    const x = await GET('/api/admin/members/lookup?q=' + encodeURIComponent(q));
+    $('#usr').innerHTML = `<div class="card tight" style="margin:6px 0 0">${x.rows.filter(m => m.status === 'active').map(m => `<div class="list-item" style="cursor:pointer" data-pick="${m.id}">${who(m)}</div>`).join('') || '<div class="empty">لا نتائج</div>'}</div>`;
+    $$('[data-pick]', $('#usr')).forEach(el => el.onclick = () => { target = x.rows.find(m => m.id === +el.dataset.pick); $('#usr').innerHTML = ''; $('#us').value = ''; $('#sel').innerHTML = `<div class="confirm-box" style="margin:0">${who(target)}</div>`; });
+  }, 250); };
+  $('#nf').onsubmit = async (e) => {
+    e.preventDefault(); const b = fd(e.target);
+    if (b.target === 'user' && !target) return toast('اختر العضو أولاً', true);
+    const ok = await confirmBox('تأكيد الإرسال', `<div class="kv"><div>العنوان</div><div><b>${esc(b.title)}</b></div>${b.body ? `<div>النص</div><div>${esc(b.body)}</div>` : ''}
+      <div>إلى</div><div>${b.target === 'user' ? esc(target.display_name) : `كل الأعضاء (${nf(r.members)})`}</div></div>`, 'إرسال');
+    if (!ok) return;
+    try { const x = await POST('/api/admin/broadcasts', { ...b, user_id: target?.id }); toast(`✅ أُرسل إلى ${nf(x.recipients)} عضو`); reload(); } catch (err) { toast(err.message, true); }
+  };
+  $$('[data-bdel]', v).forEach(btn => btn.onclick = async () => {
+    if (!await confirmBox('حذف الإشعار', 'سيُحذف هذا الإشعار من صفحة الإشعارات عند كل الأعضاء. (الإشعار اللي ظهر على الجوال سابقاً لا يمكن سحبه.)', 'حذف', 'danger')) return;
+    try { const x = await DEL(`/api/admin/broadcasts/${btn.dataset.bdel}`); toast(`حُذف من عند ${nf(x.removed)} عضو`); reload(); } catch (err) { toast(err.message, true); }
+  });
+}, 'notifications.send');
+
 // ---- المستويات
 R('/admin/levels', 'المستويات', async (v) => {
   const r = await GET('/api/levels');
@@ -1117,4 +1256,5 @@ setInterval(async () => {
   draw();
 })();
 
+PUSH.register();
 route();
